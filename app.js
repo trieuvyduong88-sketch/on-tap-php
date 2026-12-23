@@ -2535,16 +2535,42 @@
     return scored.slice(0, limit).map((x) => x.q);
   }
 
-  function renderQuickItemHtml(item, highlightQuery) {
+  function unescapeHtmlEntities(str) {
+    return String(str ?? "")
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&gt;/g, ">")
+      .replace(/&lt;/g, "<")
+      .replace(/&amp;/g, "&");
+  }
+
+  // Highlight query tokens INSIDE already syntax-highlighted HTML without touching tags
+  function highlightInsideHtml(html, query) {
+    const q = String(query ?? "").trim();
+    if (!q) return html;
+    return String(html)
+      .split(/(<[^>]+>)/g)
+      .map((part) => {
+        if (!part || part.startsWith("<")) return part;
+        return highlightQueryText(unescapeHtmlEntities(part), q);
+      })
+      .join("");
+  }
+
+  function renderQuickItemHtml(item, highlightQuery, kind = "exact") {
     const ch = CHAPTER_BY_ID.get(item.chapter);
     const ansOpt = item.options[item.answer];
     const m = COLLISIONS.qMeta.get(item.id);
     const anchor = CRAM_ANCHORS[item.id];
+    const isRel = kind === "related";
 
     const stemParts = item.segments
       .map((seg) => {
         if (seg.type === "code") {
-          return `<pre class="qs-code"><code>${highlightCode(seg.value)}</code></pre>`;
+          const codeHtml = highlightQuery
+            ? highlightInsideHtml(highlightCode(seg.value), highlightQuery)
+            : highlightCode(seg.value);
+          return `<pre class="qs-code"><code>${codeHtml}</code></pre>`;
         }
         return `<div class="qs-question">${highlightQuery ? highlightQueryText(seg.value, highlightQuery) : escapeHtml(seg.value)}</div>`;
       })
@@ -2556,13 +2582,19 @@
     if (anchor && (m.isDup || m.isTrap)) warnBits.push(anchor);
 
     const ansHtml = ansOpt.multiline
-      ? `<code>${highlightCode(ansOpt.text)}</code>`
-      : escapeHtml(ansOpt.text);
+      ? `<code>${highlightQuery ? highlightInsideHtml(highlightCode(ansOpt.text), highlightQuery) : highlightCode(ansOpt.text)}</code>`
+      : (highlightQuery ? highlightQueryText(ansOpt.text, highlightQuery) : escapeHtml(ansOpt.text));
+
+    const kindBadge = isRel
+      ? `<span class="tag tag-muted">Liên quan</span>`
+      : kind === "exact"
+      ? `<span class="tag tag-accent">Chính xác</span>`
+      : "";
 
     return `
-      <article class="qs-item">
+      <article class="qs-item${isRel ? " qs-item-related" : ""}">
         <div class="qs-item-meta">
-          <span><strong>Câu ${item.id}</strong> · TT ${item.tt} · ${escapeHtml(ch ? ch.short : "")}</span>
+          <span class="qs-meta-left">${kindBadge}<strong>Câu ${item.id}</strong> · TT ${item.tt} · ${escapeHtml(ch ? ch.short : "")}</span>
           <button type="button" class="qs-open-link" data-qs-open="${item.id}">Xem đủ 4 đáp án ${ICONS.arrowRight}</button>
         </div>
         ${stemParts}
@@ -2614,8 +2646,13 @@
       const suggested = findRelatedQuestions("", []);
       if (countEl) countEl.textContent = `${suggested.length} gợi ý`;
       resEl.innerHTML = `
-        <div class="qs-section-label">Gợi ý liên quan · ${suggested.length} câu dễ nhầm nhất</div>
-        <div class="qs-results" style="border-top:none; margin-top:0;">${suggested.map((item) => renderQuickItemHtml(item, "")).join("")}</div>
+        <section class="qs-group qs-group-related" id="qs-group-related">
+          <div class="qs-group-head">
+            <span class="qs-group-title">Gợi ý · ${suggested.length} câu dễ nhầm nhất</span>
+            <span class="qs-group-sub">Các câu trùng/bẫy chéo nên liếc lại trước khi thi</span>
+          </div>
+          <div class="qs-results">${suggested.map((item) => renderQuickItemHtml(item, "", "related")).join("")}</div>
+        </section>
       `;
       bindOpenLinks();
       return;
@@ -2627,8 +2664,8 @@
 
     if (countEl) {
       countEl.textContent = related.length
-        ? `${matches.length} + ${related.length} liên quan`
-        : `${matches.length} kết quả`;
+        ? `${matches.length} chính xác · ${related.length} liên quan`
+        : `${matches.length} chính xác`;
     }
 
     if (matches.length === 0 && related.length === 0) {
@@ -2636,18 +2673,42 @@
       return;
     }
 
+    const jumpNavHtml = directSlice.length > 0 && related.length > 0
+      ? `<div class="qs-group-nav">
+           <button type="button" class="qs-jump-pill is-exact" data-qs-jump="#qs-group-exact">Khớp chính xác (${directSlice.length})</button>
+           <button type="button" class="qs-jump-pill" data-qs-jump="#qs-group-related">Câu liên quan (${related.length})</button>
+         </div>`
+      : "";
+
     const directHtml = directSlice.length
-      ? `<div class="qs-results">${directSlice.map((item) => renderQuickItemHtml(item, q)).join("")}</div>`
-      : `<div class="qs-idle" style="padding:20px 4px;"><p style="margin-bottom:0;">Chưa khớp trực tiếp "<strong>${escapeHtml(q)}</strong>" — xem các câu liên quan bên dưới.</p></div>`;
+      ? `<section class="qs-group qs-group-exact" id="qs-group-exact">
+           <div class="qs-group-head">
+             <span class="qs-group-title">Khớp chính xác (${directSlice.length})</span>
+             <span class="qs-group-sub">Chứa từ khóa hoặc mã câu bạn tìm</span>
+           </div>
+           <div class="qs-results">${directSlice.map((item) => renderQuickItemHtml(item, q, "exact")).join("")}</div>
+         </section>`
+      : `<div class="qs-idle" style="padding:18px 4px;"><p style="margin-bottom:0;">Không có câu khớp chính xác cho "<strong>${escapeHtml(q)}</strong>" — xem nhóm câu liên quan bên dưới.</p></div>`;
 
     const extraNote = matches.length > 30 ? `<div class="qs-idle" style="padding:14px 0;"><p>Đang hiện 30 câu khớp nhất trong ${matches.length} kết quả.</p></div>` : "";
 
     const relatedHtml = related.length
-      ? `<div class="qs-section-label">Câu liên quan (${related.length}) · cùng chương & từ khóa gần</div>
-         <div class="qs-results" style="border-top:none; margin-top:0;">${related.map((item) => renderQuickItemHtml(item, q)).join("")}</div>`
+      ? `<section class="qs-group qs-group-related" id="qs-group-related">
+           <div class="qs-group-head">
+             <span class="qs-group-title">Câu liên quan (${related.length})</span>
+             <span class="qs-group-sub">Cùng chương hoặc từ khóa gần (không trùng đúng cụm bạn gõ)</span>
+           </div>
+           <div class="qs-results">${related.map((item) => renderQuickItemHtml(item, q, "related")).join("")}</div>
+         </section>`
       : (!quick.showRelated ? `<div class="qs-enter-hint">Nhấn <kbd>Enter</kbd> để hiện thêm các câu liên quan</div>` : "");
 
-    resEl.innerHTML = `${directHtml}${extraNote}${relatedHtml}`;
+    resEl.innerHTML = `${jumpNavHtml}${directHtml}${extraNote}${relatedHtml}`;
+    resEl.querySelectorAll("[data-qs-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = resEl.querySelector(btn.dataset.qsJump);
+        if (target) target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+      });
+    });
     bindOpenLinks();
   }
 
@@ -2681,7 +2742,7 @@
         quick.query = inp.value;
         quick.showRelated = true;
         renderQuickResults(el);
-        const firstSection = el.querySelector(".qs-section-label");
+        const firstSection = el.querySelector("#qs-group-related");
         if (firstSection && searchQuestionsFast(quick.query).length === 0) {
           firstSection.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" });
         }
@@ -3035,7 +3096,7 @@
         <span style="min-width:0; flex:1;">
           <strong style="display:block; font-weight:600; font-size:12.5px; color:var(--ink-muted);">${escapeHtml(it.label)}</strong>
           <span class="cmd-item-sub" style="color:var(--ink); font-size:13.5px; white-space:normal;">${it.answer ? highlightQueryText(it.sub, q) : escapeHtml(it.sub)}</span>
-          ${it.answer ? `<span class="cmd-ans-line">${ICONS.check} ${it.multiline ? `<code>${escapeHtml(it.answer.slice(0, 90))}</code>` : escapeHtml(it.answer)}</span>` : ""}
+          ${it.answer ? `<span class="cmd-ans-line">${ICONS.check} ${it.multiline ? `<code>${highlightQueryText(it.answer.slice(0, 90), q)}</code>` : highlightQueryText(it.answer, q)}</span>` : ""}
         </span>
         ${ICONS.arrowRight}
       </button>`
