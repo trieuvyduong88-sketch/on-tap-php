@@ -2054,6 +2054,53 @@
   // ==========================================================================
   // VIEW 5: CRAM MODE ("Học vẹt" — Answer-only sheet + live collision alerts)
   // ==========================================================================
+  const CRAM_ANCHORS = {
+    1: 'print("Hello") + echo $x -> có thêm số 1 ở cuối -> Hello1',
+    5: "$a = 5; echo $a++; (hậu tố in trước) -> giữ 5",
+    15: "while ($i < 3) in từ 0 -> 3 số 012",
+    25: "Hỏi BIẾN tồn tại -> isset()",
+    39: "array_push($arr, 4); echo $arr[3]; -> 4",
+    40: 'substr("Hello World", 0, 5) -> cắt đúng Hello (không có 1)',
+    41: 'Mảng "ten", "tuoi" hỏi count($arr) -> 2',
+    42: "Hỏi FILE hoặc THƯ MỤC tồn tại -> file_exists()",
+    45: "basename() -> trả về Tên file",
+    47: "$_FILES[...]['tmp_name'] -> Đường dẫn file tạm",
+    54: "Hỏi SỐ BẢN GHI trong kết quả -> mysqli_num_rows()",
+    56: "Hỏi MẢNG KẾT HỢP -> mysqli_fetch_assoc()",
+    86: "is_array(array()) -> yes",
+    89: "static $n = 0; gọi f(); f(); f(); -> 012",
+    92: "[1,2,3] có array_pop trong for -> echo 2 lần",
+    93: "while ($a++ < 3) echo $a; (tăng trước khi echo) -> 123",
+    95: "Có 2 lệnh echo $i; (trong và ngoài for) -> thêm 3 thành 0123",
+    96: 'foreach + $arr[] = "w" (duyệt bản sao) -> 3 ký tự',
+    102: "page.php?x=5&y=2, cộng $_GET -> 7",
+    105: 'FILTER_VALIDATE_IP, "127.0.0.1" -> Yes',
+    119: "session_destroy() lần 3, hỏi lần 4 -> reset về 1",
+  };
+
+  function getTrapQuestionIds() {
+    return QUESTIONS.filter((q) => {
+      const m = COLLISIONS.qMeta.get(q.id);
+      return m.isTrap || m.isDup;
+    }).map((q) => q.id);
+  }
+
+  function startTrapDrill() {
+    const trapIds = getTrapQuestionIds();
+    practice.chapter = "all";
+    practice.status = "all";
+    practice.pool = shuffleArray(trapIds);
+    practice.batchSize = 0;
+    practice.batchIndex = 0;
+    practice.queue = practice.pool.slice();
+    practice.index = 0;
+    practice.answers = {};
+    state.settings.shuffleOpt = true;
+    saveState();
+    setView("practice");
+    showToast(`Đã trộn ${trapIds.length} câu bẫy trùng & đảo vị trí A–D`);
+  }
+
   function getCramPool() {
     return QUESTIONS.filter((q) => {
       if (cram.chapter !== "all" && q.chapter !== cram.chapter) return false;
@@ -2088,10 +2135,14 @@
       </div>
     `;
 
+    const trapIdsCount = getTrapQuestionIds().length;
     const tipHtml = `
       <div class="cram-note-bar">
-        <span><strong>Mẹo tránh nhầm:</strong> Học theo <strong>dấu hiệu câu hỏi → nội dung đáp án đúng</strong> (không học vẹt chữ cái A/B/C/D vì đề thi có thể đảo vị trí đáp án).</span>
-        ${cram.tab === "sheet" ? `<button type="button" class="btn btn-secondary btn-sm" id="cram-toggle-mask">${state.settings.cramMask ? ICONS.eye + " Hiện tất cả đáp án" : ICONS.eyeOff + " Che đáp án để tự dò"}</button>` : ""}
+        <span><strong>Mẹo tránh nhầm:</strong> Học theo <strong>khóa neo câu hỏi → nội dung đáp án đúng</strong> (đừng học vẹt chữ cái A/B/C/D vì đề thi có thể đảo vị trí đáp án).</span>
+        <div class="cram-bar-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="cram-drill-traps">Luyện trộn ${trapIdsCount} câu bẫy</button>
+          ${cram.tab === "sheet" ? `<button type="button" class="btn btn-secondary btn-sm" id="cram-toggle-mask">${state.settings.cramMask ? ICONS.eye + " Hiện tất cả" : ICONS.eyeOff + " Che đáp án"}</button>` : ""}
+        </div>
       </div>
     `;
 
@@ -2102,9 +2153,13 @@
             .map((id) => {
               const q = Q_BY_ID.get(id);
               const cue = q.segments.map((s) => s.value).join(" ").replace(/\s+/g, " ").trim();
+              const anchor = CRAM_ANCHORS[id];
               return `
                 <button type="button" class="collision-mini-item" data-cram-jump="${id}">
-                  <span><strong>C${id}</strong> (TT ${q.tt}) — ${escapeHtml(cue.slice(0, 120))}${cue.length > 120 ? "…" : ""}</span>
+                  <span>
+                    <strong>C${id}</strong> (TT ${q.tt}) — ${escapeHtml(cue.slice(0, 110))}${cue.length > 110 ? "…" : ""}
+                    ${anchor ? `<span class="cram-anchor-line">Khóa neo: ${escapeHtml(anchor)}</span>` : ""}
+                  </span>
                   ${ICONS.arrowRight}
                 </button>`;
             })
@@ -2115,9 +2170,13 @@
                 .map((id) => {
                   const q = Q_BY_ID.get(id);
                   const realAns = q.options[q.answer].text;
+                  const anchor = CRAM_ANCHORS[id];
                   return `
                     <button type="button" class="collision-mini-item" data-cram-jump="${id}">
-                      <span><strong>C${id}</strong> — đáp án đúng thật là <strong style="color:var(--ok);">${escapeHtml(realAns.slice(0, 40))}</strong></span>
+                      <span>
+                        <strong>C${id}</strong> — đáp án đúng thật là <strong style="color:var(--ok);">${escapeHtml(realAns.slice(0, 40))}</strong>
+                        ${anchor ? `<span class="cram-anchor-line">Khóa neo: ${escapeHtml(anchor)}</span>` : ""}
+                      </span>
                       ${ICONS.arrowRight}
                     </button>`;
                 })
@@ -2200,6 +2259,7 @@
             const warnParts = [];
             if (m.isDup) warnParts.push(`Trùng đáp án đúng với ${m.dupRightWith.map((i) => "C" + i).join(", ")}`);
             if (m.isTrap) warnParts.push(`Là đáp án SAI ở ${m.wrongIn.map((i) => "C" + i).join(", ")}`);
+            const anchor = CRAM_ANCHORS[id];
 
             const ansContent = ansOpt.multiline ? `<code>${highlightCode(ansOpt.text)}</code>` : escapeHtml(ansOpt.text);
 
@@ -2212,6 +2272,7 @@
                 <div class="cram-q-col">
                   <div>${escapeHtml(stemText || "Đoạn mã sau in ra gì?")}</div>
                   ${codeText ? `<pre class="cram-q-code">${highlightCode(codeText)}</pre>` : ""}
+                  ${anchor ? `<span class="cram-anchor-line">Khóa neo: ${escapeHtml(anchor)}</span>` : ""}
                 </div>
                 <div class="cram-a-col">
                   ${
@@ -2301,6 +2362,10 @@
         renderCram();
       });
     });
+    const drillTrapsBtn = el.querySelector("#cram-drill-traps");
+    if (drillTrapsBtn) {
+      drillTrapsBtn.addEventListener("click", startTrapDrill);
+    }
     const maskBtn = el.querySelector("#cram-toggle-mask");
     if (maskBtn) {
       maskBtn.addEventListener("click", () => {

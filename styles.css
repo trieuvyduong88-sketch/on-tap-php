@@ -2351,6 +2351,25 @@ kbd {
   line-height: 1.4;
 }
 
+.cram-anchor-line {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.8px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.cram-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .cram-check-btn {
   display: inline-flex;
   align-items: center;
