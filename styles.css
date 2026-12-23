@@ -2216,6 +2216,243 @@ kbd {
 }
 
 /* ==========================================================================
+   Cram Mode ("Học vẹt") — Answer-Only Rapid Sheet & Collision Map
+   ========================================================================== */
+
+.cram-note-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.cram-stats-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cram-ledger {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.cram-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1.3fr) minmax(180px, 0.9fr) 36px;
+  align-items: start;
+  gap: 14px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+  transition: background-color 0.14s ease;
+}
+
+.cram-row:last-child {
+  border-bottom: none;
+}
+
+.cram-row:hover {
+  background: var(--bg-hover);
+}
+
+.cram-row.is-done {
+  background: color-mix(in srgb, var(--ok) 4%, transparent);
+}
+
+.cram-id-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cram-q-col {
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.cram-q-code {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  border: 1px solid var(--line);
+  font-family: var(--font-code);
+  font-size: 11.8px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-secondary);
+}
+
+.cram-a-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.cram-answer-pill {
+  display: inline-block;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  border: 1px solid color-mix(in srgb, var(--ok) 32%, transparent);
+  color: var(--ok);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: left;
+  word-break: break-word;
+}
+
+.cram-answer-pill code {
+  font-family: var(--font-code);
+  font-size: 11.8px;
+  font-weight: 500;
+  white-space: pre-wrap;
+}
+
+.cram-answer-pill.is-masked {
+  background: var(--bg-canvas);
+  border: 1px dashed var(--line-strong);
+  color: var(--ink-muted);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cram-answer-pill.is-masked:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cram-warn-line {
+  font-size: 11.5px;
+  color: var(--warn);
+  line-height: 1.4;
+}
+
+.cram-check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.cram-check-btn:hover {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.cram-check-btn.is-done {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #ffffff;
+}
+
+/* Collision Group Cards */
+.collision-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.collision-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.collision-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--line);
+}
+
+.collision-token {
+  font-family: var(--font-code);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-strong);
+}
+
+.collision-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.collision-side {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.collision-side:first-child {
+  border-right: 1px solid var(--line);
+}
+
+.collision-side-label {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.collision-mini-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-canvas);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.collision-mini-item:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-hover);
+}
+
+/* ==========================================================================
    Responsive Breakpoints (1024px & 390px mobile)
    ========================================================================== */
 
@@ -2304,8 +2541,31 @@ kbd {
   .flash-grade-row,
   .shortcut-table,
   .batch-grid,
-  .batch-grid.cols-2 {
+  .batch-grid.cols-2,
+  .collision-body {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .collision-side:first-child {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .cram-row {
+    grid-template-columns: minmax(0, 1fr) 34px;
+    gap: 8px 10px;
+  }
+  .cram-id-col {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    grid-column: 1 / 2;
+  }
+  .cram-check-btn {
+    grid-column: 2 / 3;
+    grid-row: 1 / 2;
+  }
+  .cram-q-col,
+  .cram-a-col {
+    grid-column: 1 / 3;
   }
   .exam-result-hero {
     grid-template-columns: minmax(0, 1fr);

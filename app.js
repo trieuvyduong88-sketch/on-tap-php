@@ -166,7 +166,10 @@
         overviewBatchSize: 20,
         practiceBatchSize: 20,
         flashBatchSize: 20,
+        cramBatchSize: 20,
+        cramMask: false,
       },
+      cramDone: {}, // { [id]: true }
     };
   }
 
@@ -185,6 +188,7 @@
         progress: parsed.progress && typeof parsed.progress === "object" ? parsed.progress : {},
         dailyLog: parsed.dailyLog && typeof parsed.dailyLog === "object" ? parsed.dailyLog : {},
         examHistory: Array.isArray(parsed.examHistory) ? parsed.examHistory : [],
+        cramDone: parsed.cramDone && typeof parsed.cramDone === "object" ? parsed.cramDone : {},
       };
     } catch {
       return defaultState();
@@ -470,6 +474,71 @@
     observer: null,
   };
 
+  const cram = {
+    tab: "sheet", // sheet | collisions
+    filter: "all", // all | safe | trap | dup | todo
+    chapter: "all",
+    batchSize: state.settings.cramBatchSize ?? 20,
+    batchIndex: 0,
+    revealed: {}, // temporary reveals when cramMask is ON
+  };
+
+  // Precompute answer duplicates & cross-question collisions live from QUESTIONS
+  function analyzeAnswerCollisions() {
+    const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    const byRight = new Map();
+    const byWrong = new Map();
+
+    for (const q of QUESTIONS) {
+      const rightTxt = q.options[q.answer].text;
+      const rk = norm(rightTxt);
+      if (!byRight.has(rk)) byRight.set(rk, { label: rightTxt, rightIds: [] });
+      byRight.get(rk).rightIds.push(q.id);
+
+      for (const k of ["A", "B", "C", "D"]) {
+        if (k === q.answer) continue;
+        const wk = norm(q.options[k].text);
+        if (!byWrong.has(wk)) byWrong.set(wk, []);
+        byWrong.get(wk).push(q.id);
+      }
+    }
+
+    const qMeta = new Map(); // id -> { dupRightWith: [], wrongIn: [], isTrap, isDup }
+    for (const q of QUESTIONS) {
+      const rk = norm(q.options[q.answer].text);
+      const dupRightWith = byRight.get(rk).rightIds.filter((id) => id !== q.id);
+      const wrongIn = Array.from(new Set((byWrong.get(rk) || []).filter((id) => id !== q.id))).sort((a, b) => a - b);
+      qMeta.set(q.id, {
+        dupRightWith,
+        wrongIn,
+        isDup: dupRightWith.length > 0,
+        isTrap: wrongIn.length > 0,
+      });
+    }
+
+    const groups = [];
+    for (const [k, info] of byRight.entries()) {
+      const wrongSet = Array.from(new Set((byWrong.get(k) || []).filter((id) => !info.rightIds.includes(id)))).sort((a, b) => a - b);
+      if (info.rightIds.length > 1 || wrongSet.length > 0) {
+        groups.push({
+          key: k,
+          label: info.label,
+          rightIds: info.rightIds.slice().sort((a, b) => a - b),
+          wrongIds: wrongSet,
+        });
+      }
+    }
+    groups.sort((a, b) => (b.wrongIds.length + b.rightIds.length) - (a.wrongIds.length + a.rightIds.length));
+
+    const safeCount = QUESTIONS.filter((q) => !qMeta.get(q.id).isTrap && !qMeta.get(q.id).isDup).length;
+    const trapCount = QUESTIONS.filter((q) => qMeta.get(q.id).isTrap).length;
+    const dupCount = QUESTIONS.filter((q) => qMeta.get(q.id).isDup).length;
+
+    return { qMeta, groups, safeCount, trapCount, dupCount };
+  }
+
+  const COLLISIONS = analyzeAnswerCollisions();
+
   // ---- Theme ----
   function applyTheme(theme) {
     state.settings.theme = theme;
@@ -532,6 +601,7 @@
     practice: ["Luyện tập", "Lặp lại ngắt quãng & giải thích chi tiết từng câu"],
     exam: ["Thi thử", "Mô phỏng đề thi bấm giờ, chấm điểm theo chương"],
     flashcard: ["Flashcard", "Ôn phản xạ nhanh bằng thẻ lật 3D"],
+    cram: ["Học vẹt", "Chỉ nhớ cặp từ khóa → đáp án đúng & tránh bẫy trùng"],
     bank: ["Tra cứu", "Tìm kiếm toàn văn 120 câu, mã PHP và ghi chú kỹ thuật"],
   };
 
@@ -567,6 +637,7 @@
     if (view === "practice") renderPractice();
     if (view === "exam") renderExam();
     if (view === "flashcard") renderFlashcard();
+    if (view === "cram") renderCram();
     if (view === "bank") renderBank();
 
     if (!opts.skipScroll) {
@@ -1981,7 +2052,268 @@
   }
 
   // ==========================================================================
-  // VIEW 5: SEARCHABLE BANK (Batch-mounted via IntersectionObserver, U25)
+  // VIEW 5: CRAM MODE ("Học vẹt" — Answer-only sheet + live collision alerts)
+  // ==========================================================================
+  function getCramPool() {
+    return QUESTIONS.filter((q) => {
+      if (cram.chapter !== "all" && q.chapter !== cram.chapter) return false;
+      const m = COLLISIONS.qMeta.get(q.id);
+      if (cram.filter === "safe" && (m.isTrap || m.isDup)) return false;
+      if (cram.filter === "trap" && !m.isTrap) return false;
+      if (cram.filter === "dup" && !m.isDup) return false;
+      if (cram.filter === "todo" && state.cramDone[q.id]) return false;
+      return true;
+    }).map((q) => q.id);
+  }
+
+  function renderCram() {
+    const el = document.getElementById("view-cram");
+    const doneTotal = QUESTIONS.filter((q) => !!state.cramDone[q.id]).length;
+
+    const tabsHtml = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <div class="batch-size-tabs" role="tablist" aria-label="Chế độ học vẹt">
+            <button type="button" class="batch-tab${cram.tab === "sheet" ? " is-active" : ""}" data-cram-tab="sheet">Cặp đáp án (${QUESTIONS.length})</button>
+            <button type="button" class="batch-tab${cram.tab === "collisions" ? " is-active" : ""}" data-cram-tab="collisions">Bẫy trùng đáp án (${COLLISIONS.groups.length} nhóm)</button>
+          </div>
+        </div>
+        <div class="toolbar-group">
+          <div class="cram-stats-inline">
+            <span class="tag tag-ok">${COLLISIONS.safeCount} an toàn</span>
+            <span class="tag tag-warn">${COLLISIONS.trapCount} bẫy chéo</span>
+            <span class="tag tag-muted">Đã nạp ${doneTotal}/120</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const tipHtml = `
+      <div class="cram-note-bar">
+        <span><strong>Mẹo tránh nhầm:</strong> Học theo <strong>dấu hiệu câu hỏi → nội dung đáp án đúng</strong> (không học vẹt chữ cái A/B/C/D vì đề thi có thể đảo vị trí đáp án).</span>
+        ${cram.tab === "sheet" ? `<button type="button" class="btn btn-secondary btn-sm" id="cram-toggle-mask">${state.settings.cramMask ? ICONS.eye + " Hiện tất cả đáp án" : ICONS.eyeOff + " Che đáp án để tự dò"}</button>` : ""}
+      </div>
+    `;
+
+    if (cram.tab === "collisions") {
+      const cards = COLLISIONS.groups
+        .map((g) => {
+          const rightItems = g.rightIds
+            .map((id) => {
+              const q = Q_BY_ID.get(id);
+              const cue = q.segments.map((s) => s.value).join(" ").replace(/\s+/g, " ").trim();
+              return `
+                <button type="button" class="collision-mini-item" data-cram-jump="${id}">
+                  <span><strong>C${id}</strong> (TT ${q.tt}) — ${escapeHtml(cue.slice(0, 120))}${cue.length > 120 ? "…" : ""}</span>
+                  ${ICONS.arrowRight}
+                </button>`;
+            })
+            .join("");
+
+          const wrongItems = g.wrongIds.length
+            ? g.wrongIds
+                .map((id) => {
+                  const q = Q_BY_ID.get(id);
+                  const realAns = q.options[q.answer].text;
+                  return `
+                    <button type="button" class="collision-mini-item" data-cram-jump="${id}">
+                      <span><strong>C${id}</strong> — đáp án đúng thật là <strong style="color:var(--ok);">${escapeHtml(realAns.slice(0, 40))}</strong></span>
+                      ${ICONS.arrowRight}
+                    </button>`;
+                })
+                .join("")
+            : `<span style="font-size:12.5px; color:var(--ink-muted);">Không xuất hiện làm đáp án sai ở câu khác (chỉ trùng đáp án đúng giữa ${g.rightIds.map((i) => "C" + i).join(" & ")}).</span>`;
+
+          return `
+            <div class="collision-card">
+              <div class="collision-head">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="collision-token">${escapeHtml(g.label)}</span>
+                  ${g.rightIds.length > 1 ? `<span class="tag tag-accent">Trùng đúng ${g.rightIds.length} câu</span>` : ""}
+                  ${g.wrongIds.length > 0 ? `<span class="tag tag-warn">Nhiễu ở ${g.wrongIds.length} câu khác</span>` : ""}
+                </div>
+              </div>
+              <div class="collision-body">
+                <div class="collision-side">
+                  <span class="collision-side-label" style="color:var(--ok);">ĐÚNG ở câu</span>
+                  ${rightItems}
+                </div>
+                <div class="collision-side">
+                  <span class="collision-side-label" style="color:var(--bad);">NHƯNG SAI ở câu</span>
+                  ${wrongItems}
+                </div>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      el.innerHTML = `${tabsHtml}${tipHtml}<div class="collision-list">${cards}</div>`;
+      bindCramCommon(el);
+      el.querySelectorAll("[data-cram-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          startPracticePreset({ chapter: "all", status: "all", shuffle: false, startId: Number(btn.dataset.cramJump) });
+        });
+      });
+      return;
+    }
+
+    // Sheet tab
+    const pool = getCramPool();
+    const meta = getBatchMeta(pool, cram.batchSize, cram.batchIndex);
+    cram.batchIndex = meta.index;
+    const batchBar = buildBatchBarHtml("c", pool, cram.batchSize, cram.batchIndex);
+
+    const chOpts = [`<option value="all">Tất cả chương (120)</option>`]
+      .concat(CHAPTERS.map((ch) => `<option value="${ch.id}"${cram.chapter === ch.id ? " selected" : ""}>${escapeHtml(ch.short)}</option>`))
+      .join("");
+    const filterChips = [
+      ["all", "Tất cả"],
+      ["safe", `An toàn (${COLLISIONS.safeCount})`],
+      ["trap", `Bẫy chéo (${COLLISIONS.trapCount})`],
+      ["dup", `Trùng đúng (${COLLISIONS.dupCount})`],
+      ["todo", "Chưa nạp"],
+    ]
+      .map(([k, l]) => `<button type="button" class="chip${cram.filter === k ? " is-active" : ""}" data-cram-filter="${k}">${l}</button>`)
+      .join("");
+
+    const filterRow = `
+      <div class="bank-filter-row" style="margin-bottom:14px;">
+        <label for="c-chapter" class="sr-only">Chọn chương học vẹt</label>
+        <select id="c-chapter" class="select-input">${chOpts}</select>
+        ${filterChips}
+      </div>
+    `;
+
+    const rowsHtml = meta.slice.length
+      ? meta.slice
+          .map((id) => {
+            const q = Q_BY_ID.get(id);
+            const ch = CHAPTER_BY_ID.get(q.chapter);
+            const m = COLLISIONS.qMeta.get(id);
+            const isDone = !!state.cramDone[id];
+            const ansOpt = q.options[q.answer];
+            const masked = state.settings.cramMask && !cram.revealed[id];
+
+            const stemText = q.segments.filter((s) => s.type === "text").map((s) => s.value).join(" ");
+            const codeText = q.segments.filter((s) => s.type === "code").map((s) => s.value).join("\n");
+
+            const warnParts = [];
+            if (m.isDup) warnParts.push(`Trùng đáp án đúng với ${m.dupRightWith.map((i) => "C" + i).join(", ")}`);
+            if (m.isTrap) warnParts.push(`Là đáp án SAI ở ${m.wrongIn.map((i) => "C" + i).join(", ")}`);
+
+            const ansContent = ansOpt.multiline ? `<code>${highlightCode(ansOpt.text)}</code>` : escapeHtml(ansOpt.text);
+
+            return `
+              <div class="cram-row${isDone ? " is-done" : ""}">
+                <div class="cram-id-col">
+                  <span class="q-number">C${q.id}</span>
+                  <span class="q-orig">${escapeHtml(ch ? ch.short : "")}</span>
+                </div>
+                <div class="cram-q-col">
+                  <div>${escapeHtml(stemText || "Đoạn mã sau in ra gì?")}</div>
+                  ${codeText ? `<pre class="cram-q-code">${highlightCode(codeText)}</pre>` : ""}
+                </div>
+                <div class="cram-a-col">
+                  ${
+                    masked
+                      ? `<button type="button" class="cram-answer-pill is-masked" data-cram-reveal="${q.id}">Bấm để xem đáp án</button>`
+                      : `<span class="cram-answer-pill">${ansContent}</span>`
+                  }
+                  ${warnParts.length ? `<span class="cram-warn-line">${escapeHtml(warnParts.join(" · "))}</span>` : ""}
+                </div>
+                <button type="button" class="cram-check-btn${isDone ? " is-done" : ""}" data-cram-done="${q.id}" aria-label="${isDone ? "Bỏ đánh dấu đã nạp" : "Đánh dấu đã nạp"}">
+                  ${ICONS.check}
+                </button>
+              </div>`;
+          })
+          .join("")
+      : `<div class="empty-state"><h3>Không có câu nào khớp bộ lọc</h3><p>Đổi bộ lọc để tiếp tục xem danh sách học vẹt.</p></div>`;
+
+    el.innerHTML = `${tabsHtml}${tipHtml}${filterRow}${batchBar}<div class="cram-ledger">${rowsHtml}</div>`;
+    bindCramCommon(el);
+
+    const chSel = el.querySelector("#c-chapter");
+    if (chSel) {
+      chSel.addEventListener("change", () => {
+        cram.chapter = chSel.value;
+        cram.batchIndex = 0;
+        renderCram();
+      });
+    }
+    el.querySelectorAll("[data-cram-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cram.filter = btn.dataset.cramFilter;
+        cram.batchIndex = 0;
+        renderCram();
+      });
+    });
+    el.querySelectorAll("[data-c-bsize]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cram.batchSize = Number(btn.dataset.cBsize);
+        state.settings.cramBatchSize = cram.batchSize;
+        cram.batchIndex = 0;
+        saveState();
+        renderCram();
+      });
+    });
+    const cSel = el.querySelector("#c-part-sel");
+    if (cSel) {
+      cSel.addEventListener("change", () => {
+        cram.batchIndex = Number(cSel.value);
+        renderCram();
+      });
+    }
+    const cPrev = el.querySelector("#c-part-prev");
+    if (cPrev) {
+      cPrev.addEventListener("click", () => {
+        cram.batchIndex = Math.max(0, cram.batchIndex - 1);
+        renderCram();
+      });
+    }
+    const cNext = el.querySelector("#c-part-next");
+    if (cNext) {
+      cNext.addEventListener("click", () => {
+        cram.batchIndex += 1;
+        renderCram();
+      });
+    }
+    el.querySelectorAll("[data-cram-reveal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cram.revealed[Number(btn.dataset.cramReveal)] = true;
+        renderCram();
+      });
+    });
+    el.querySelectorAll("[data-cram-done]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = Number(btn.dataset.cramDone);
+        if (state.cramDone[id]) delete state.cramDone[id];
+        else state.cramDone[id] = true;
+        saveState();
+        renderCram();
+      });
+    });
+  }
+
+  function bindCramCommon(el) {
+    el.querySelectorAll("[data-cram-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cram.tab = btn.dataset.cramTab;
+        renderCram();
+      });
+    });
+    const maskBtn = el.querySelector("#cram-toggle-mask");
+    if (maskBtn) {
+      maskBtn.addEventListener("click", () => {
+        state.settings.cramMask = !state.settings.cramMask;
+        cram.revealed = {};
+        saveState();
+        renderCram();
+      });
+    }
+  }
+
+  // ==========================================================================
+  // VIEW 6: SEARCHABLE BANK (Batch-mounted via IntersectionObserver, U25)
   // ==========================================================================
   function renderBankItemHtml(q) {
     const p = getProg(q.id);
@@ -2260,6 +2592,7 @@
         { label: "Luyện tập câu hay sai", sub: "Tập trung xử lý các câu làm sai gần nhất", action: () => startPracticePreset({ status: "weak", shuffle: true }) },
         { label: "Thi thử 40 câu / 30 phút", sub: "Mô phỏng đề thi bấm giờ chuẩn", action: () => { exam.presetCount = 40; exam.presetMinutes = 30; exam.mode = "setup"; setView("exam"); } },
         { label: "Flashcard 3D phản xạ nhanh", sub: "Lật thẻ Space, chấm nhớ bằng phím 1–4", action: () => startFlashPreset({ deck: "all" }) },
+        { label: "Học vẹt — chỉ học đáp án", sub: `${COLLISIONS.safeCount} câu an toàn · cảnh báo ${COLLISIONS.trapCount} câu bẫy trùng`, action: () => setView("cram") },
         { label: "Tra cứu toàn bộ 120 câu", sub: "Tìm từ khóa, lọc câu bổ sung & lưu ý", action: () => setView("bank") }
       );
       CHAPTERS.forEach((c) => {
