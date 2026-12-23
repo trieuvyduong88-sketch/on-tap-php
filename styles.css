@@ -2062,6 +2062,159 @@ kbd {
   box-shadow: var(--shadow-float);
 }
 
+/* Batch / Chunk Splitting Controls (20 / 40 / 60) */
+.batch-section {
+  padding-top: 24px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.batch-size-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+}
+
+.batch-tab {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.batch-tab:hover {
+  color: var(--ink);
+}
+
+.batch-tab.is-active {
+  background: var(--bg-surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px color-mix(in srgb, #000000 8%, transparent);
+}
+
+.batch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.batch-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.batch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.batch-card:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-hover);
+}
+
+.batch-card.is-done {
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+
+.batch-card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.batch-card-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.batch-card-range {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: -10px;
+  margin-bottom: 18px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+}
+
+.batch-bar-left,
+.batch-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.batch-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-right: 2px;
+}
+
+.part-done-banner {
+  margin-top: 16px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+  background: var(--ok-soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.part-done-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ok);
+}
+
+.part-done-sub {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ==========================================================================
    Responsive Breakpoints (1024px & 390px mobile)
    ========================================================================== */
@@ -2149,7 +2302,9 @@ kbd {
   .preset-grid,
   .flash-options-preview,
   .flash-grade-row,
-  .shortcut-table {
+  .shortcut-table,
+  .batch-grid,
+  .batch-grid.cols-2 {
     grid-template-columns: minmax(0, 1fr);
   }
   .exam-result-hero {

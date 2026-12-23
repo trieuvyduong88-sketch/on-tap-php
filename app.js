@@ -163,6 +163,9 @@
         sound: false,
         bankShowAnswers: true,
         flashShowOptions: false,
+        overviewBatchSize: 20,
+        practiceBatchSize: 20,
+        flashBatchSize: 20,
       },
     };
   }
@@ -422,7 +425,10 @@
   const practice = {
     chapter: "all",
     status: "all", // all | new | weak | due | mastered | flagged | supp
-    queue: QUESTIONS.map((q) => q.id),
+    pool: QUESTIONS.map((q) => q.id),
+    batchSize: state.settings.practiceBatchSize ?? 20, // 0 = all, or 20 / 40 / 60
+    batchIndex: 0,
+    queue: QUESTIONS.slice(0, (state.settings.practiceBatchSize ?? 20) || QUESTIONS.length).map((q) => q.id),
     index: 0,
     answers: {}, // { [id]: { picked, correct, optionOrder, graded } }
   };
@@ -447,7 +453,10 @@
   const flash = {
     chapter: "all",
     deck: "all", // all | due | weak | flagged | new
-    queue: QUESTIONS.map((q) => q.id),
+    pool: QUESTIONS.map((q) => q.id),
+    batchSize: state.settings.flashBatchSize ?? 20,
+    batchIndex: 0,
+    queue: QUESTIONS.slice(0, (state.settings.flashBatchSize ?? 20) || QUESTIONS.length).map((q) => q.id),
     index: 0,
     flipped: false,
     sessionGraded: 0,
@@ -606,29 +615,134 @@
     });
   }
 
-  function startPracticePreset({ chapter = "all", status = "all", limit = 0, shuffle = state.settings.shuffleQ, startId = null } = {}) {
+  // ---- Helper: Batch / Chunk slicing (20 / 40 / 60 / all) ----
+  function getBatchMeta(pool, batchSize, batchIndex) {
+    const total = pool.length;
+    if (!batchSize || batchSize <= 0 || total === 0) {
+      return { totalParts: 1, index: 0, start: 0, end: total, slice: pool.slice() };
+    }
+    const totalParts = Math.max(1, Math.ceil(total / batchSize));
+    const safeIdx = Math.max(0, Math.min(totalParts - 1, batchIndex));
+    const start = safeIdx * batchSize;
+    const end = Math.min(total, start + batchSize);
+    return { totalParts, index: safeIdx, start, end, slice: pool.slice(start, end) };
+  }
+
+  function buildBatchBarHtml(prefix, pool, batchSize, batchIndex) {
+    const meta = getBatchMeta(pool, batchSize, batchIndex);
+    const sizeBtns = [
+      [0, "Tất cả"],
+      [20, "20"],
+      [40, "40"],
+      [60, "60"],
+    ]
+      .map(
+        ([sz, lbl]) =>
+          `<button type="button" class="chip${batchSize === sz ? " is-active" : ""}" data-${prefix}-bsize="${sz}">${lbl}</button>`
+      )
+      .join("");
+
+    let navRight = `<span class="batch-label tabular">Đang mở trọn ${pool.length} câu</span>`;
+    if (batchSize > 0 && meta.totalParts > 1) {
+      const opts = [];
+      for (let i = 0; i < meta.totalParts; i++) {
+        const s = i * batchSize;
+        const e = Math.min(pool.length, s + batchSize);
+        const sub = pool.slice(s, e);
+        const done = sub.filter((id) => isMastered(getProg(id))).length;
+        opts.push(
+          `<option value="${i}"${i === meta.index ? " selected" : ""}>Phần ${i + 1}/${meta.totalParts} (${s + 1}–${e}) · ${done}/${sub.length} thuộc</option>`
+        );
+      }
+      navRight = `
+        <button type="button" class="icon-btn" id="${prefix}-part-prev" aria-label="Phần trước"${meta.index === 0 ? " disabled" : ""}>${ICONS.arrowLeft}</button>
+        <label for="${prefix}-part-sel" class="sr-only">Chọn phần</label>
+        <select id="${prefix}-part-sel" class="select-input">${opts.join("")}</select>
+        <button type="button" class="icon-btn" id="${prefix}-part-next" aria-label="Phần tiếp theo"${meta.index >= meta.totalParts - 1 ? " disabled" : ""}>${ICONS.arrowRight}</button>
+      `;
+    } else if (batchSize > 0) {
+      navRight = `<span class="batch-label tabular">Chỉ có 1 phần (${pool.length} câu)</span>`;
+    }
+
+    return `
+      <div class="batch-bar">
+        <div class="batch-bar-left">
+          <span class="batch-label">Chia lần ôn:</span>
+          ${sizeBtns}
+        </div>
+        <div class="batch-bar-right">${navRight}</div>
+      </div>
+    `;
+  }
+
+  function startPracticePreset({ chapter = "all", status = "all", limit = 0, shuffle = state.settings.shuffleQ, startId = null, batchSize = undefined, batchIndex = 0 } = {}) {
     practice.chapter = chapter;
     practice.status = status;
     let ids = filterQuestions(chapter, status).map((q) => q.id);
     if (shuffle) ids = shuffleArray(ids);
     if (limit > 0 && ids.length > limit) ids = ids.slice(0, limit);
-    practice.queue = ids;
+    practice.pool = ids;
+    if (batchSize !== undefined) {
+      practice.batchSize = batchSize;
+      state.settings.practiceBatchSize = batchSize;
+      saveState();
+    }
+    const activeBatchSize = limit > 0 ? 0 : practice.batchSize;
+    let targetBatchIdx = batchIndex;
+    if (startId && ids.includes(startId) && activeBatchSize > 0) {
+      targetBatchIdx = Math.floor(ids.indexOf(startId) / activeBatchSize);
+    }
+    const meta = getBatchMeta(ids, activeBatchSize, targetBatchIdx);
+    practice.batchIndex = meta.index;
+    practice.queue = meta.slice;
     practice.answers = {};
-    if (startId && ids.includes(startId)) {
-      practice.index = ids.indexOf(startId);
+    if (startId && practice.queue.includes(startId)) {
+      practice.index = practice.queue.indexOf(startId);
     } else {
       practice.index = 0;
     }
     setView("practice");
   }
 
-  function startFlashPreset({ chapter = "all", deck = "all" } = {}) {
+  function switchPracticeBatch(newSize, newIdx = 0) {
+    practice.batchSize = newSize;
+    state.settings.practiceBatchSize = newSize;
+    saveState();
+    const meta = getBatchMeta(practice.pool, newSize, newIdx);
+    practice.batchIndex = meta.index;
+    practice.queue = meta.slice;
+    practice.index = 0;
+    practice.answers = {};
+    renderPractice();
+  }
+
+  function startFlashPreset({ chapter = "all", deck = "all", batchSize = undefined, batchIndex = 0 } = {}) {
     flash.chapter = chapter;
     flash.deck = deck;
-    flash.queue = filterQuestions(chapter, deck).map((q) => q.id);
+    flash.pool = filterQuestions(chapter, deck).map((q) => q.id);
+    if (batchSize !== undefined) {
+      flash.batchSize = batchSize;
+      state.settings.flashBatchSize = batchSize;
+      saveState();
+    }
+    const meta = getBatchMeta(flash.pool, flash.batchSize, batchIndex);
+    flash.batchIndex = meta.index;
+    flash.queue = meta.slice;
     flash.index = 0;
     flash.flipped = false;
     setView("flashcard");
+  }
+
+  function switchFlashBatch(newSize, newIdx = 0) {
+    flash.batchSize = newSize;
+    state.settings.flashBatchSize = newSize;
+    saveState();
+    const meta = getBatchMeta(flash.pool, newSize, newIdx);
+    flash.batchIndex = meta.index;
+    flash.queue = meta.slice;
+    flash.index = 0;
+    flash.flipped = false;
+    renderFlashcard();
   }
 
   // ==========================================================================
@@ -680,6 +794,32 @@
 
     const suppCount = QUESTIONS.filter((q) => q.supplemented).length;
     const newCount = s.total - s.attempted;
+
+    const ovBatch = [20, 40, 60].includes(state.settings.overviewBatchSize) ? state.settings.overviewBatchSize : 20;
+    const ovPartsCount = Math.ceil(QUESTIONS.length / ovBatch);
+    const ovBatchCards = [];
+    for (let i = 0; i < ovPartsCount; i++) {
+      const sIdx = i * ovBatch;
+      const eIdx = Math.min(QUESTIONS.length, sIdx + ovBatch);
+      const slice = QUESTIONS.slice(sIdx, eIdx);
+      const m = slice.filter((q) => isMastered(getProg(q.id))).length;
+      const w = slice.filter((q) => isWeak(getProg(q.id))).length;
+      const pct = Math.round((m / slice.length) * 100);
+      ovBatchCards.push(`
+        <button type="button" class="batch-card${pct === 100 ? " is-done" : ""}" data-ov-batch-idx="${i}">
+          <span class="batch-card-top">
+            <span class="batch-card-title">Lần ${i + 1}</span>
+            <span class="batch-card-range">Câu ${sIdx + 1}–${eIdx}</span>
+          </span>
+          <span class="meter-track" aria-hidden="true">
+            <span class="meter-fill${pct === 100 ? " meter-fill-ok" : ""}" style="transform:scaleX(${pct / 100})"></span>
+          </span>
+          <span class="batch-card-foot">
+            <span>${m}/${slice.length} thuộc (${pct}%)</span>
+            <span style="color:${w > 0 ? "var(--accent)" : "var(--ink-muted)"};">${w > 0 ? `${w} cần ôn` : pct === 100 ? "Hoàn tất" : "Sẵn sàng"}</span>
+          </span>
+        </button>`);
+    }
 
     el.innerHTML = `
       <div class="overview-hero" data-reveal>
@@ -739,6 +879,18 @@
           <div class="kpi-value">${s.streakDays}</div>
           <div class="kpi-hint">${s.flagged} câu đang đánh dấu</div>
         </div>
+      </div>
+
+      <div class="batch-section" data-reveal>
+        <div class="section-head">
+          <h2>Chia nhỏ 120 câu theo lần ôn</h2>
+          <div class="batch-size-tabs" role="tablist" aria-label="Chọn số câu mỗi lần">
+            <button type="button" class="batch-tab${ovBatch === 20 ? " is-active" : ""}" data-ov-bsize="20">20 câu × 6</button>
+            <button type="button" class="batch-tab${ovBatch === 40 ? " is-active" : ""}" data-ov-bsize="40">40 câu × 3</button>
+            <button type="button" class="batch-tab${ovBatch === 60 ? " is-active" : ""}" data-ov-bsize="60">60 câu × 2</button>
+          </div>
+        </div>
+        <div class="batch-grid${ovBatch === 60 ? " cols-2" : ""}">${ovBatchCards.join("")}</div>
       </div>
 
       <div class="overview-grid">
@@ -825,6 +977,20 @@
     });
     el.querySelector("#ov-start-flash").addEventListener("click", () => startFlashPreset({ deck: "all" }));
 
+    el.querySelectorAll("[data-ov-bsize]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.settings.overviewBatchSize = Number(btn.dataset.ovBsize);
+        saveState();
+        renderOverview();
+      });
+    });
+    el.querySelectorAll("[data-ov-batch-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.ovBatchIdx);
+        startPracticePreset({ chapter: "all", status: "all", shuffle: false, batchSize: ovBatch, batchIndex: idx });
+      });
+    });
+
     el.querySelectorAll("[data-drill-chapter]").forEach((btn) => {
       btn.addEventListener("click", () => startPracticePreset({ chapter: btn.dataset.drillChapter, status: "all" }));
     });
@@ -888,6 +1054,9 @@
         </div>
       </div>
     `;
+
+    const batchBar = buildBatchBarHtml("p", practice.pool, practice.batchSize, practice.batchIndex);
+    const pMeta = getBatchMeta(practice.pool, practice.batchSize, practice.batchIndex);
 
     if (practice.queue.length === 0) {
       el.innerHTML =
@@ -982,11 +1151,33 @@
       })
       .join("");
 
-    const answeredInSession = Object.keys(practice.answers).filter((k) => practice.queue.includes(Number(k))).length;
+    const answeredIds = practice.queue.filter((id) => !!practice.answers[id]);
+    const answeredInSession = answeredIds.length;
+    const partWrongIds = answeredIds.filter((id) => !practice.answers[id].correct);
+    const partRightCount = answeredInSession - partWrongIds.length;
+    let partDoneHtml = "";
+    if (practice.queue.length > 0 && answeredInSession === practice.queue.length) {
+      const hasNextPart = practice.batchSize > 0 && pMeta.index < pMeta.totalParts - 1;
+      const partLabel = practice.batchSize > 0 && pMeta.totalParts > 1 ? `Phần ${pMeta.index + 1}/${pMeta.totalParts}` : `${practice.queue.length} câu`;
+      partDoneHtml = `
+        <div class="part-done-banner">
+          <div>
+            <div class="part-done-title">Hoàn thành ${partLabel}</div>
+            <div class="part-done-sub">Đúng ${partRightCount}/${practice.queue.length} câu (${Math.round((partRightCount / practice.queue.length) * 100)}%)${partWrongIds.length > 0 ? ` · ${partWrongIds.length} câu sai` : ""}</div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            ${partWrongIds.length > 0 ? `<button type="button" class="btn btn-secondary btn-sm" id="p-retry-part-wrong">Ôn lại ${partWrongIds.length} câu sai</button>` : ""}
+            ${hasNextPart ? `<button type="button" class="btn btn-primary btn-sm" id="p-go-next-part">Sang Phần ${pMeta.index + 2} ${ICONS.arrowRight}</button>` : ""}
+          </div>
+        </div>
+      `;
+    }
 
     el.innerHTML = `
       ${toolbar}
+      ${batchBar}
       <div class="workbench-grid">
+        <div>
         <article class="question-sheet" id="p-sheet">
           <div class="q-meta-bar">
             <div class="q-meta-left">
@@ -1018,10 +1209,12 @@
             </button>
           </div>
         </article>
+        ${partDoneHtml}
+        </div>
 
         <aside class="matrix-panel" aria-label="Bản đồ câu hỏi">
           <div class="matrix-head">
-            <h3>Danh sách (${practice.queue.length} câu)</h3>
+            <h3>${practice.batchSize > 0 && pMeta.totalParts > 1 ? `Phần ${pMeta.index + 1}/${pMeta.totalParts} (${pMeta.start + 1}–${pMeta.end})` : `Danh sách (${practice.queue.length} câu)`}</h3>
             <button type="button" class="btn btn-ghost btn-sm" id="p-restart" title="Làm lại phiên hiện tại">${ICONS.rotate}</button>
           </div>
           <div class="matrix-grid">${matrixCells}</div>
@@ -1084,6 +1277,23 @@
       if (state.settings.shuffleQ) practice.queue = shuffleArray(practice.queue);
       renderPractice();
     });
+    const retryWrong = el.querySelector("#p-retry-part-wrong");
+    if (retryWrong) {
+      retryWrong.addEventListener("click", () => {
+        practice.pool = partWrongIds.slice();
+        practice.queue = partWrongIds.slice();
+        practice.batchIndex = 0;
+        practice.index = 0;
+        practice.answers = {};
+        renderPractice();
+      });
+    }
+    const nextPartBtn = el.querySelector("#p-go-next-part");
+    if (nextPartBtn) {
+      nextPartBtn.addEventListener("click", () => {
+        switchPracticeBatch(practice.batchSize, pMeta.index + 1);
+      });
+    }
     el.querySelectorAll("[data-jump-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         practice.index = Number(btn.dataset.jumpIdx);
@@ -1118,6 +1328,21 @@
         if (practice.answers[qId]) showToast("Áp dụng trộn đáp án từ câu tiếp theo");
         else renderPractice();
       });
+    }
+    el.querySelectorAll("[data-p-bsize]").forEach((btn) => {
+      btn.addEventListener("click", () => switchPracticeBatch(Number(btn.dataset.pBsize), 0));
+    });
+    const pPartSel = el.querySelector("#p-part-sel");
+    if (pPartSel) {
+      pPartSel.addEventListener("change", () => switchPracticeBatch(practice.batchSize, Number(pPartSel.value)));
+    }
+    const pPartPrev = el.querySelector("#p-part-prev");
+    if (pPartPrev) {
+      pPartPrev.addEventListener("click", () => switchPracticeBatch(practice.batchSize, practice.batchIndex - 1));
+    }
+    const pPartNext = el.querySelector("#p-part-next");
+    if (pPartNext) {
+      pPartNext.addEventListener("click", () => switchPracticeBatch(practice.batchSize, practice.batchIndex + 1));
     }
   }
 
@@ -1568,6 +1793,9 @@
       </div>
     `;
 
+    const fBatchBar = buildBatchBarHtml("f", flash.pool, flash.batchSize, flash.batchIndex);
+    const fMeta = getBatchMeta(flash.pool, flash.batchSize, flash.batchIndex);
+
     if (flash.queue.length === 0) {
       el.innerHTML =
         toolbar +
@@ -1597,12 +1825,13 @@
 
     el.innerHTML = `
       ${toolbar}
+      ${fBatchBar}
       <div class="flash-shell">
         <div class="meter-track" style="margin-bottom:8px;">
           <div class="meter-fill" style="transform:scaleX(${(flash.index + 1) / flash.queue.length})"></div>
         </div>
         <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--ink-muted);" class="tabular">
-          <span>Thẻ ${flash.index + 1} / ${flash.queue.length}</span>
+          <span>${flash.batchSize > 0 && fMeta.totalParts > 1 ? `Phần ${fMeta.index + 1}/${fMeta.totalParts} · ` : ""}Thẻ ${flash.index + 1} / ${flash.queue.length}</span>
           <span>Đã tự chấm trong phiên: ${flash.sessionGraded}</span>
         </div>
 
@@ -1730,11 +1959,24 @@
     const sh = el.querySelector("#f-shuffle");
     if (sh) {
       sh.addEventListener("click", () => {
-        flash.queue = shuffleArray(flash.queue);
-        flash.index = 0;
-        flash.flipped = false;
-        renderFlashcard();
+        flash.pool = shuffleArray(flash.pool);
+        switchFlashBatch(flash.batchSize, 0);
       });
+    }
+    el.querySelectorAll("[data-f-bsize]").forEach((btn) => {
+      btn.addEventListener("click", () => switchFlashBatch(Number(btn.dataset.fBsize), 0));
+    });
+    const fPartSel = el.querySelector("#f-part-sel");
+    if (fPartSel) {
+      fPartSel.addEventListener("change", () => switchFlashBatch(flash.batchSize, Number(fPartSel.value)));
+    }
+    const fPartPrev = el.querySelector("#f-part-prev");
+    if (fPartPrev) {
+      fPartPrev.addEventListener("click", () => switchFlashBatch(flash.batchSize, flash.batchIndex - 1));
+    }
+    const fPartNext = el.querySelector("#f-part-next");
+    if (fPartNext) {
+      fPartNext.addEventListener("click", () => switchFlashBatch(flash.batchSize, flash.batchIndex + 1));
     }
   }
 
