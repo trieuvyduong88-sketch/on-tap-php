@@ -602,6 +602,7 @@
     exam: ["Thi thử", "Mô phỏng đề thi bấm giờ, chấm điểm theo chương"],
     flashcard: ["Flashcard", "Ôn phản xạ nhanh bằng thẻ lật 3D"],
     cram: ["Học vẹt", "Chỉ nhớ cặp từ khóa → đáp án đúng & tránh bẫy trùng"],
+    quick: ["Tìm nhanh", "Gõ từ khóa hoặc mã câu — chỉ hiện câu hỏi và đáp án đúng"],
     bank: ["Tra cứu", "Tìm kiếm toàn văn 120 câu, mã PHP và ghi chú kỹ thuật"],
   };
 
@@ -638,6 +639,7 @@
     if (view === "exam") renderExam();
     if (view === "flashcard") renderFlashcard();
     if (view === "cram") renderCram();
+    if (view === "quick") renderQuickSearch();
     if (view === "bank") renderBank();
 
     if (!opts.skipScroll) {
@@ -663,6 +665,116 @@
         window.gsap.set("[data-reveal]", { opacity: 1, scale: 1 });
       });
     }, container);
+  }
+
+  // ---- Ultra-fast diacritic-insensitive Vietnamese Search Engine ----
+  function stripVi(str) {
+    return String(str ?? "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "D")
+      .toLowerCase();
+  }
+
+  const SEARCH_INDEX = QUESTIONS.map((q) => {
+    const qText = q.segments.map((s) => s.value).join("\n");
+    const ansText = q.options[q.answer].text;
+    return {
+      q,
+      qText,
+      qNorm: qText.toLowerCase(),
+      qFold: stripVi(qText).replace(/\s+/g, " "),
+      ansNorm: ansText.toLowerCase(),
+      ansFold: stripVi(ansText).replace(/\s+/g, " "),
+    };
+  });
+
+  function searchQuestionsFast(rawQuery) {
+    const raw = String(rawQuery ?? "").trim();
+    if (!raw) return [];
+    const qNorm = raw.toLowerCase();
+    const qFold = stripVi(raw).replace(/\s+/g, " ").trim();
+    const tokens = qFold.split(" ").filter(Boolean);
+    const idMatch = qFold.match(/^(?:c|cau\s*)(\d+)$/) || (/^\d+$/.test(qFold) ? [null, qFold] : null);
+    const ttMatch = qFold.match(/^tt\s*(\d+)$/);
+    const wantedNum = idMatch ? Number(idMatch[1]) : null;
+    const wantedTt = ttMatch ? Number(ttMatch[1]) : null;
+
+    const scored = [];
+    for (const entry of SEARCH_INDEX) {
+      let score = 0;
+      const { q } = entry;
+
+      if (wantedTt !== null && q.tt === wantedTt) score = Math.max(score, 1000);
+      if (wantedNum !== null && q.id === wantedNum) score = Math.max(score, 1000);
+      if (wantedNum !== null && q.tt === wantedNum) score = Math.max(score, 900);
+
+      // Exact phrase match in question prose/code (highest text signal)
+      if (entry.qNorm.includes(qNorm)) {
+        score = Math.max(score, 560);
+      } else if (qFold.length >= 2 && entry.qFold.includes(qFold)) {
+        score = Math.max(score, 500);
+      } else if (tokens.length > 0 && tokens.every((t) => entry.qFold.includes(t))) {
+        // Every query token appears inside question/code
+        score = Math.max(score, 320 + tokens.filter((t) => entry.qNorm.includes(t)).length * 10);
+      } else if (qFold.length >= 2 && entry.ansFold.includes(qFold)) {
+        // Match inside the RIGHT answer only (never wrong distractors)
+        score = Math.max(score, 220);
+      } else if (tokens.length > 0 && tokens.every((t) => entry.qFold.includes(t) || entry.ansFold.includes(t))) {
+        score = Math.max(score, 160);
+      } else if (tokens.length >= 2) {
+        const hitCount = tokens.filter((t) => entry.qFold.includes(t)).length;
+        if (hitCount >= Math.ceil(tokens.length * 0.6)) {
+          score = Math.max(score, 50 + hitCount * 20);
+        }
+      }
+
+      if (score > 0) scored.push({ q, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.q.id - b.q.id);
+    return scored.map((x) => x.q);
+  }
+
+  // Highlight query tokens while preserving original Vietnamese diacritics
+  function highlightQueryText(raw, query) {
+    const src = String(raw ?? "").normalize("NFC");
+    const qFold = stripVi(query || "").trim();
+    if (!qFold) return escapeHtml(src);
+    const tokens = Array.from(new Set(qFold.split(/\s+/).filter((t) => t.length >= 2 || /^\d+$/.test(t))));
+    if (!tokens.length) return escapeHtml(src);
+
+    const chars = Array.from(src);
+    const folded = chars.map((ch) => stripVi(ch)).join("");
+    // Build mask only if 1:1 char length matches
+    if (folded.length !== chars.length) return escapeHtml(src);
+
+    const mark = new Uint8Array(chars.length);
+    for (const tok of tokens) {
+      let from = 0;
+      while (from < folded.length) {
+        const idx = folded.indexOf(tok, from);
+        if (idx === -1) break;
+        for (let i = idx; i < idx + tok.length; i++) mark[i] = 1;
+        from = idx + tok.length;
+      }
+    }
+
+    let out = "";
+    let inMark = false;
+    for (let i = 0; i < chars.length; i++) {
+      if (mark[i] && !inMark) {
+        out += '<mark class="qs-hl">';
+        inMark = true;
+      } else if (!mark[i] && inMark) {
+        out += "</mark>";
+        inMark = false;
+      }
+      out += escapeHtml(chars[i]);
+    }
+    if (inMark) out += "</mark>";
+    return out;
   }
 
   // ---- Helper: Filter questions ----
@@ -2377,6 +2489,137 @@
     }
   }
 
+  const quick = {
+    query: "",
+  };
+
+  function renderQuickResults(el) {
+    const q = quick.query.trim();
+    const resEl = el.querySelector("#qs-results-wrap");
+    const countEl = el.querySelector("#qs-count");
+    const clearBtn = el.querySelector("#qs-clear");
+    if (clearBtn) clearBtn.hidden = !q;
+
+    if (!q) {
+      if (countEl) countEl.textContent = "120 câu";
+      const samples = ["bien cuc bo", "array_pop", "session_destroy", "limit 0,5", "TT 115"];
+      resEl.innerHTML = `
+        <div class="qs-idle">
+          <p>Gõ vài từ bất kỳ trong câu hỏi, đoạn code hoặc số câu — có thể gõ không dấu.</p>
+          <div class="qs-examples">
+            ${samples.map((s) => `<button type="button" class="chip" data-qs-sample="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join("")}
+          </div>
+        </div>
+      `;
+      resEl.querySelectorAll("[data-qs-sample]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const inp = el.querySelector("#qs-input");
+          quick.query = btn.dataset.qsSample;
+          inp.value = quick.query;
+          renderQuickResults(el);
+          inp.focus();
+        });
+      });
+      return;
+    }
+
+    const matches = searchQuestionsFast(q);
+    if (countEl) countEl.textContent = `${matches.length} kết quả`;
+
+    if (matches.length === 0) {
+      resEl.innerHTML = `<div class="qs-idle"><p>Không tìm thấy câu nào khớp "<strong>${escapeHtml(q)}</strong>". Thử gõ ít từ hơn hoặc kiểm tra chính tả.</p></div>`;
+      return;
+    }
+
+    const html = matches
+      .slice(0, 30)
+      .map((item) => {
+        const ch = CHAPTER_BY_ID.get(item.chapter);
+        const ansOpt = item.options[item.answer];
+        const m = COLLISIONS.qMeta.get(item.id);
+        const anchor = CRAM_ANCHORS[item.id];
+
+        const stemParts = item.segments
+          .map((seg) => {
+            if (seg.type === "code") {
+              return `<pre class="qs-code"><code>${highlightCode(seg.value)}</code></pre>`;
+            }
+            return `<div class="qs-question">${highlightQueryText(seg.value, q)}</div>`;
+          })
+          .join("");
+
+        const warnBits = [];
+        if (m.isDup) warnBits.push(`Trùng đáp án đúng với ${m.dupRightWith.map((i) => "C" + i).join(", ")}`);
+        if (m.isTrap) warnBits.push(`Nhiễu ở ${m.wrongIn.map((i) => "C" + i).join(", ")}`);
+        if (anchor && (m.isDup || m.isTrap)) warnBits.push(anchor);
+
+        const ansHtml = ansOpt.multiline
+          ? `<code>${highlightCode(ansOpt.text)}</code>`
+          : escapeHtml(ansOpt.text);
+
+        return `
+          <article class="qs-item">
+            <div class="qs-item-meta">
+              <span><strong>Câu ${item.id}</strong> · TT ${item.tt} · ${escapeHtml(ch ? ch.short : "")}</span>
+              <button type="button" class="qs-open-link" data-qs-open="${item.id}">Xem đủ 4 đáp án ${ICONS.arrowRight}</button>
+            </div>
+            ${stemParts}
+            <div class="qs-answer">${ICONS.check}<span>${ansHtml}</span></div>
+            ${warnBits.length ? `<div class="qs-trap">${escapeHtml(warnBits.join(" · "))}</div>` : ""}
+          </article>`;
+      })
+      .join("");
+
+    const extraNote = matches.length > 30 ? `<div class="qs-idle" style="padding:18px 0;"><p>Đang hiện 30 câu khớp nhất trong ${matches.length} kết quả — gõ thêm từ để thu hẹp.</p></div>` : "";
+    resEl.innerHTML = `<div class="qs-results">${html}</div>${extraNote}`;
+
+    resEl.querySelectorAll("[data-qs-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        startPracticePreset({ chapter: "all", status: "all", shuffle: false, startId: Number(btn.dataset.qsOpen) });
+      });
+    });
+  }
+
+  function renderQuickSearch() {
+    const el = document.getElementById("view-quick");
+    el.innerHTML = `
+      <div class="qs-shell">
+        <div class="qs-box">
+          ${ICONS.search}
+          <label for="qs-input" class="sr-only">Tìm nhanh câu hỏi PHP</label>
+          <input type="text" id="qs-input" placeholder="Tìm câu hỏi, đoạn code hoặc số câu (vd: bien cuc bo, TT 115)…" value="${escapeHtml(quick.query)}" autocomplete="off" spellcheck="false" />
+          <span class="qs-count" id="qs-count">120 câu</span>
+          <button type="button" class="icon-btn" id="qs-clear" aria-label="Xóa từ khóa"${quick.query ? "" : " hidden"}>${ICONS.x}</button>
+        </div>
+        <div id="qs-results-wrap"></div>
+      </div>
+    `;
+
+    renderQuickResults(el);
+
+    const inp = el.querySelector("#qs-input");
+    const clr = el.querySelector("#qs-clear");
+    inp.addEventListener("input", () => {
+      quick.query = inp.value;
+      renderQuickResults(el);
+    });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && inp.value) {
+        e.stopPropagation();
+        quick.query = "";
+        inp.value = "";
+        renderQuickResults(el);
+      }
+    });
+    clr.addEventListener("click", () => {
+      quick.query = "";
+      inp.value = "";
+      renderQuickResults(el);
+      inp.focus();
+    });
+    setTimeout(() => inp.focus(), 20);
+  }
+
   // ==========================================================================
   // VIEW 6: SEARCHABLE BANK (Batch-mounted via IntersectionObserver, U25)
   // ==========================================================================
@@ -2658,18 +2901,22 @@
         { label: "Thi thử 40 câu / 30 phút", sub: "Mô phỏng đề thi bấm giờ chuẩn", action: () => { exam.presetCount = 40; exam.presetMinutes = 30; exam.mode = "setup"; setView("exam"); } },
         { label: "Flashcard 3D phản xạ nhanh", sub: "Lật thẻ Space, chấm nhớ bằng phím 1–4", action: () => startFlashPreset({ deck: "all" }) },
         { label: "Học vẹt — chỉ học đáp án", sub: `${COLLISIONS.safeCount} câu an toàn · cảnh báo ${COLLISIONS.trapCount} câu bẫy trùng`, action: () => setView("cram") },
+        { label: "Tìm nhanh (tối giản)", sub: "Gõ không dấu, chỉ hiện câu hỏi và đáp án đúng", action: () => setView("quick") },
         { label: "Tra cứu toàn bộ 120 câu", sub: "Tìm từ khóa, lọc câu bổ sung & lưu ý", action: () => setView("bank") }
       );
       CHAPTERS.forEach((c) => {
         items.push({ label: `Chương: ${c.name}`, sub: "Mở luyện tập riêng chương này", action: () => startPracticePreset({ chapter: c.id }) });
       });
     } else {
-      const qMatches = filterQuestions("all", "all", q).slice(0, 12);
+      const qMatches = searchQuestionsFast(q).slice(0, 10);
       qMatches.forEach((item) => {
-        const stem = item.segments.find((s) => s.type === "text")?.value || item.segments[0]?.value || "";
+        const stem = item.segments.map((s) => s.value).join(" ").replace(/\s+/g, " ").trim();
+        const ansTxt = item.options[item.answer].text.replace(/\s+/g, " ").trim();
         items.push({
-          label: `Câu ${item.id} (TT gốc ${item.tt}) · ${CHAPTER_BY_ID.get(item.chapter)?.short || ""}`,
-          sub: stem.slice(0, 100),
+          label: `Câu ${item.id} · TT ${item.tt} · ${CHAPTER_BY_ID.get(item.chapter)?.short || ""}`,
+          sub: stem.slice(0, 110),
+          answer: ansTxt,
+          multiline: item.options[item.answer].multiline,
           action: () => startPracticePreset({ chapter: "all", status: "all", shuffle: false, startId: item.id }),
         });
       });
@@ -2684,9 +2931,10 @@
       .map(
         (it, i) => `
       <button type="button" class="cmd-item${i === 0 ? " is-active" : ""}" data-cmd-idx="${i}">
-        <span>
-          <strong style="display:block; font-weight:600;">${escapeHtml(it.label)}</strong>
-          <span class="cmd-item-sub">${escapeHtml(it.sub)}</span>
+        <span style="min-width:0; flex:1;">
+          <strong style="display:block; font-weight:600; font-size:12.5px; color:var(--ink-muted);">${escapeHtml(it.label)}</strong>
+          <span class="cmd-item-sub" style="color:var(--ink); font-size:13.5px; white-space:normal;">${it.answer ? highlightQueryText(it.sub, q) : escapeHtml(it.sub)}</span>
+          ${it.answer ? `<span class="cmd-ans-line">${ICONS.check} ${it.multiline ? `<code>${escapeHtml(it.answer.slice(0, 90))}</code>` : escapeHtml(it.answer)}</span>` : ""}
         </span>
         ${ICONS.arrowRight}
       </button>`
