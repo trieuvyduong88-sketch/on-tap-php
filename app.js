@@ -2491,7 +2491,85 @@
 
   const quick = {
     query: "",
+    showRelated: false,
   };
+
+  function findRelatedQuestions(rawQuery, primaryMatches, limit = 8) {
+    const exclude = new Set(primaryMatches.map((m) => m.id));
+    const qFold = stripVi(rawQuery || "").replace(/\s+/g, " ").trim();
+    const tokens = Array.from(new Set(qFold.split(" ").filter((t) => t.length >= 2 || /^\d+$/.test(t))));
+
+    if (!qFold) {
+      // Empty query + Enter -> surface the 16 high-priority trap/duplicate questions
+      return getTrapQuestionIds().map((id) => Q_BY_ID.get(id)).filter(Boolean);
+    }
+
+    const topChapters = new Set(primaryMatches.slice(0, 3).map((m) => m.chapter));
+    const refTokens = new Set(tokens);
+    // Also gather short PHP function/keyword cues from the top match if present
+    if (primaryMatches.length > 0) {
+      const refText = primaryMatches[0].segments.map((s) => s.value).join(" ");
+      const codeWords = refText.match(/\$[a-zA-Z_][a-zA-Z0-9_]*|\b[a-z_][a-z0-9_]{3,}\b/gi) || [];
+      const stop = new Set(["trong", "doan", "code", "nhung", "duoc", "phai", "khong", "hoac", "nhieu", "echo", "print", "true", "false", "null", "from", "select", "where"]);
+      for (const w of codeWords) {
+        const wf = stripVi(w);
+        if (!stop.has(wf) && wf.length >= 4) refTokens.add(wf);
+      }
+    }
+
+    const scored = [];
+    for (const entry of SEARCH_INDEX) {
+      if (exclude.has(entry.q.id)) continue;
+      let score = 0;
+      for (const t of tokens) {
+        if (entry.qFold.includes(t)) score += 30;
+        else if (entry.ansFold.includes(t)) score += 16;
+      }
+      for (const rt of refTokens) {
+        if (entry.qFold.includes(rt)) score += 10;
+      }
+      if (topChapters.has(entry.q.chapter)) score += 12;
+      if (score >= 12) scored.push({ q: entry.q, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.q.id - b.q.id);
+    return scored.slice(0, limit).map((x) => x.q);
+  }
+
+  function renderQuickItemHtml(item, highlightQuery) {
+    const ch = CHAPTER_BY_ID.get(item.chapter);
+    const ansOpt = item.options[item.answer];
+    const m = COLLISIONS.qMeta.get(item.id);
+    const anchor = CRAM_ANCHORS[item.id];
+
+    const stemParts = item.segments
+      .map((seg) => {
+        if (seg.type === "code") {
+          return `<pre class="qs-code"><code>${highlightCode(seg.value)}</code></pre>`;
+        }
+        return `<div class="qs-question">${highlightQuery ? highlightQueryText(seg.value, highlightQuery) : escapeHtml(seg.value)}</div>`;
+      })
+      .join("");
+
+    const warnBits = [];
+    if (m.isDup) warnBits.push(`Trùng đáp án đúng với ${m.dupRightWith.map((i) => "C" + i).join(", ")}`);
+    if (m.isTrap) warnBits.push(`Nhiễu ở ${m.wrongIn.map((i) => "C" + i).join(", ")}`);
+    if (anchor && (m.isDup || m.isTrap)) warnBits.push(anchor);
+
+    const ansHtml = ansOpt.multiline
+      ? `<code>${highlightCode(ansOpt.text)}</code>`
+      : escapeHtml(ansOpt.text);
+
+    return `
+      <article class="qs-item">
+        <div class="qs-item-meta">
+          <span><strong>Câu ${item.id}</strong> · TT ${item.tt} · ${escapeHtml(ch ? ch.short : "")}</span>
+          <button type="button" class="qs-open-link" data-qs-open="${item.id}">Xem đủ 4 đáp án ${ICONS.arrowRight}</button>
+        </div>
+        ${stemParts}
+        <div class="qs-answer">${ICONS.check}<span>${ansHtml}</span></div>
+        ${warnBits.length ? `<div class="qs-trap">${escapeHtml(warnBits.join(" · "))}</div>` : ""}
+      </article>`;
+  }
 
   function renderQuickResults(el) {
     const q = quick.query.trim();
@@ -2500,12 +2578,20 @@
     const clearBtn = el.querySelector("#qs-clear");
     if (clearBtn) clearBtn.hidden = !q;
 
-    if (!q) {
+    const bindOpenLinks = () => {
+      resEl.querySelectorAll("[data-qs-open]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          startPracticePreset({ chapter: "all", status: "all", shuffle: false, startId: Number(btn.dataset.qsOpen) });
+        });
+      });
+    };
+
+    if (!q && !quick.showRelated) {
       if (countEl) countEl.textContent = "120 câu";
       const samples = ["bien cuc bo", "array_pop", "session_destroy", "limit 0,5", "TT 115"];
       resEl.innerHTML = `
         <div class="qs-idle">
-          <p>Gõ vài từ bất kỳ trong câu hỏi, đoạn code hoặc số câu — có thể gõ không dấu.</p>
+          <p>Gõ vài từ bất kỳ trong câu hỏi, đoạn code hoặc số câu — nhấn <kbd>Enter</kbd> để xem thêm câu liên quan.</p>
           <div class="qs-examples">
             ${samples.map((s) => `<button type="button" class="chip" data-qs-sample="${escapeHtml(s)}">${escapeHtml(s)}</button>`).join("")}
           </div>
@@ -2515,6 +2601,7 @@
         btn.addEventListener("click", () => {
           const inp = el.querySelector("#qs-input");
           quick.query = btn.dataset.qsSample;
+          quick.showRelated = false;
           inp.value = quick.query;
           renderQuickResults(el);
           inp.focus();
@@ -2523,61 +2610,45 @@
       return;
     }
 
-    const matches = searchQuestionsFast(q);
-    if (countEl) countEl.textContent = `${matches.length} kết quả`;
-
-    if (matches.length === 0) {
-      resEl.innerHTML = `<div class="qs-idle"><p>Không tìm thấy câu nào khớp "<strong>${escapeHtml(q)}</strong>". Thử gõ ít từ hơn hoặc kiểm tra chính tả.</p></div>`;
+    if (!q && quick.showRelated) {
+      const suggested = findRelatedQuestions("", []);
+      if (countEl) countEl.textContent = `${suggested.length} gợi ý`;
+      resEl.innerHTML = `
+        <div class="qs-section-label">Gợi ý liên quan · ${suggested.length} câu dễ nhầm nhất</div>
+        <div class="qs-results" style="border-top:none; margin-top:0;">${suggested.map((item) => renderQuickItemHtml(item, "")).join("")}</div>
+      `;
+      bindOpenLinks();
       return;
     }
 
-    const html = matches
-      .slice(0, 30)
-      .map((item) => {
-        const ch = CHAPTER_BY_ID.get(item.chapter);
-        const ansOpt = item.options[item.answer];
-        const m = COLLISIONS.qMeta.get(item.id);
-        const anchor = CRAM_ANCHORS[item.id];
+    const matches = searchQuestionsFast(q);
+    const directSlice = matches.slice(0, 30);
+    const related = quick.showRelated ? findRelatedQuestions(q, directSlice, 8) : [];
 
-        const stemParts = item.segments
-          .map((seg) => {
-            if (seg.type === "code") {
-              return `<pre class="qs-code"><code>${highlightCode(seg.value)}</code></pre>`;
-            }
-            return `<div class="qs-question">${highlightQueryText(seg.value, q)}</div>`;
-          })
-          .join("");
+    if (countEl) {
+      countEl.textContent = related.length
+        ? `${matches.length} + ${related.length} liên quan`
+        : `${matches.length} kết quả`;
+    }
 
-        const warnBits = [];
-        if (m.isDup) warnBits.push(`Trùng đáp án đúng với ${m.dupRightWith.map((i) => "C" + i).join(", ")}`);
-        if (m.isTrap) warnBits.push(`Nhiễu ở ${m.wrongIn.map((i) => "C" + i).join(", ")}`);
-        if (anchor && (m.isDup || m.isTrap)) warnBits.push(anchor);
+    if (matches.length === 0 && related.length === 0) {
+      resEl.innerHTML = `<div class="qs-idle"><p>Không tìm thấy câu nào khớp "<strong>${escapeHtml(q)}</strong>". Nhấn <kbd>Enter</kbd> để tìm câu gần giống.</p></div>`;
+      return;
+    }
 
-        const ansHtml = ansOpt.multiline
-          ? `<code>${highlightCode(ansOpt.text)}</code>`
-          : escapeHtml(ansOpt.text);
+    const directHtml = directSlice.length
+      ? `<div class="qs-results">${directSlice.map((item) => renderQuickItemHtml(item, q)).join("")}</div>`
+      : `<div class="qs-idle" style="padding:20px 4px;"><p style="margin-bottom:0;">Chưa khớp trực tiếp "<strong>${escapeHtml(q)}</strong>" — xem các câu liên quan bên dưới.</p></div>`;
 
-        return `
-          <article class="qs-item">
-            <div class="qs-item-meta">
-              <span><strong>Câu ${item.id}</strong> · TT ${item.tt} · ${escapeHtml(ch ? ch.short : "")}</span>
-              <button type="button" class="qs-open-link" data-qs-open="${item.id}">Xem đủ 4 đáp án ${ICONS.arrowRight}</button>
-            </div>
-            ${stemParts}
-            <div class="qs-answer">${ICONS.check}<span>${ansHtml}</span></div>
-            ${warnBits.length ? `<div class="qs-trap">${escapeHtml(warnBits.join(" · "))}</div>` : ""}
-          </article>`;
-      })
-      .join("");
+    const extraNote = matches.length > 30 ? `<div class="qs-idle" style="padding:14px 0;"><p>Đang hiện 30 câu khớp nhất trong ${matches.length} kết quả.</p></div>` : "";
 
-    const extraNote = matches.length > 30 ? `<div class="qs-idle" style="padding:18px 0;"><p>Đang hiện 30 câu khớp nhất trong ${matches.length} kết quả — gõ thêm từ để thu hẹp.</p></div>` : "";
-    resEl.innerHTML = `<div class="qs-results">${html}</div>${extraNote}`;
+    const relatedHtml = related.length
+      ? `<div class="qs-section-label">Câu liên quan (${related.length}) · cùng chương & từ khóa gần</div>
+         <div class="qs-results" style="border-top:none; margin-top:0;">${related.map((item) => renderQuickItemHtml(item, q)).join("")}</div>`
+      : (!quick.showRelated ? `<div class="qs-enter-hint">Nhấn <kbd>Enter</kbd> để hiện thêm các câu liên quan</div>` : "");
 
-    resEl.querySelectorAll("[data-qs-open]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        startPracticePreset({ chapter: "all", status: "all", shuffle: false, startId: Number(btn.dataset.qsOpen) });
-      });
-    });
+    resEl.innerHTML = `${directHtml}${extraNote}${relatedHtml}`;
+    bindOpenLinks();
   }
 
   function renderQuickSearch() {
@@ -2601,18 +2672,32 @@
     const clr = el.querySelector("#qs-clear");
     inp.addEventListener("input", () => {
       quick.query = inp.value;
+      quick.showRelated = false;
       renderQuickResults(el);
     });
     inp.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && inp.value) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        quick.query = inp.value;
+        quick.showRelated = true;
+        renderQuickResults(el);
+        const firstSection = el.querySelector(".qs-section-label");
+        if (firstSection && searchQuestionsFast(quick.query).length === 0) {
+          firstSection.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "nearest" });
+        }
+        return;
+      }
+      if (e.key === "Escape" && (inp.value || quick.showRelated)) {
         e.stopPropagation();
         quick.query = "";
+        quick.showRelated = false;
         inp.value = "";
         renderQuickResults(el);
       }
     });
     clr.addEventListener("click", () => {
       quick.query = "";
+      quick.showRelated = false;
       inp.value = "";
       renderQuickResults(el);
       inp.focus();
@@ -2845,13 +2930,14 @@
     if (firstInput) setTimeout(() => firstInput.focus(), 20);
   }
 
-  function closeModal(id) {
+  function closeModal(id, restoreFocus = true) {
     const modal = document.getElementById(id);
     if (!modal || modal.hidden) return;
     modal.hidden = true;
-    if (lastFocusedEl && typeof lastFocusedEl.focus === "function") {
-      lastFocusedEl.focus();
-      lastFocusedEl = null;
+    const prev = lastFocusedEl;
+    lastFocusedEl = null;
+    if (restoreFocus && prev && typeof prev.focus === "function") {
+      setTimeout(() => prev.focus(), 0);
     }
   }
 
@@ -2882,17 +2968,30 @@
     openModal("confirm-modal");
   }
 
+  const cmdState = { items: [], selectedIdx: -1 };
+
   function openCmdPalette() {
     const input = document.getElementById("cmd-input");
     input.value = "";
+    cmdState.selectedIdx = -1;
     renderCmdResults("");
     openModal("cmd-modal");
+  }
+
+  function syncCmdHighlight() {
+    const res = document.getElementById("cmd-results");
+    res.querySelectorAll("[data-cmd-idx]").forEach((btn) => {
+      const active = Number(btn.dataset.cmdIdx) === cmdState.selectedIdx;
+      btn.classList.toggle("is-active", active);
+      if (active) btn.scrollIntoView({ block: "nearest" });
+    });
   }
 
   function renderCmdResults(query) {
     const res = document.getElementById("cmd-results");
     const q = query.trim().toLowerCase();
     const items = [];
+    cmdState.selectedIdx = -1;
 
     if (!q) {
       items.push(
@@ -2922,15 +3021,17 @@
       });
     }
 
+    cmdState.items = items;
+
     if (items.length === 0) {
-      res.innerHTML = `<div style="padding:20px; text-align:center; font-size:13px; color:var(--ink-muted);">Không tìm thấy kết quả cho "${escapeHtml(query)}"</div>`;
+      res.innerHTML = `<div style="padding:20px; text-align:center; font-size:13px; color:var(--ink-muted);">Không khớp trực tiếp cho "${escapeHtml(query)}" — nhấn <kbd>Enter</kbd> để xem các câu liên quan.</div>`;
       return;
     }
 
     res.innerHTML = items
       .map(
         (it, i) => `
-      <button type="button" class="cmd-item${i === 0 ? " is-active" : ""}" data-cmd-idx="${i}">
+      <button type="button" class="cmd-item" data-cmd-idx="${i}">
         <span style="min-width:0; flex:1;">
           <strong style="display:block; font-weight:600; font-size:12.5px; color:var(--ink-muted);">${escapeHtml(it.label)}</strong>
           <span class="cmd-item-sub" style="color:var(--ink); font-size:13.5px; white-space:normal;">${it.answer ? highlightQueryText(it.sub, q) : escapeHtml(it.sub)}</span>
@@ -2939,12 +3040,12 @@
         ${ICONS.arrowRight}
       </button>`
       )
-      .join("");
+      .join("") + (q ? `<div style="padding:8px 12px 4px; font-size:11.5px; color:var(--ink-muted); border-top:1px solid var(--line); margin-top:4px;">Nhấn <kbd>↑</kbd><kbd>↓</kbd> để chọn 1 câu, hoặc <kbd>Enter</kbd> để mở toàn bộ kết quả liên quan.</div>` : "");
 
     res.querySelectorAll("[data-cmd-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const fn = items[Number(btn.dataset.cmdIdx)].action;
-        closeModal("cmd-modal");
+        closeModal("cmd-modal", false);
         fn();
       });
     });
@@ -3189,7 +3290,42 @@
   document.getElementById("btn-close-rail").addEventListener("click", closeMobileRail);
   document.getElementById("rail-backdrop").addEventListener("click", closeMobileRail);
 
-  document.getElementById("cmd-input").addEventListener("input", (e) => renderCmdResults(e.target.value));
+  const cmdInputEl = document.getElementById("cmd-input");
+  cmdInputEl.addEventListener("input", (e) => renderCmdResults(e.target.value));
+  cmdInputEl.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (cmdState.items.length > 0) {
+        cmdState.selectedIdx = Math.min(cmdState.items.length - 1, cmdState.selectedIdx + 1);
+        syncCmdHighlight();
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (cmdState.items.length > 0) {
+        cmdState.selectedIdx = cmdState.selectedIdx <= 0 ? -1 : cmdState.selectedIdx - 1;
+        syncCmdHighlight();
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cmdState.selectedIdx >= 0 && cmdState.items[cmdState.selectedIdx]) {
+        const fn = cmdState.items[cmdState.selectedIdx].action;
+        closeModal("cmd-modal", false);
+        fn();
+      } else {
+        // No specific question selected -> open Tìm nhanh with query + related results
+        const q = cmdInputEl.value;
+        closeModal("cmd-modal", false);
+        quick.query = q;
+        quick.showRelated = true;
+        setView("quick");
+      }
+    }
+  });
 
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
